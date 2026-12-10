@@ -38,6 +38,22 @@ $Address = "YOUR_SS58_ADDRESS"
 # TIDAK menaikkan voucher melewati compute yang benar-benar terkirim.
 $ESCROW_FLOP = 1.0
 
+# Plafon keras escrow (FLOP). Direktori pick mengumumkan escrow
+# minimum per miner (min_escrow_flop); pada run pertama 10 Des 2026
+# minimum itu 3,5 FLOP untuk qwen/qwen3-8b - NAIK dari 0,9-1,0 pada
+# 8 Des 2026. Bila minimum miner di atas ESCROW_FLOP, sesi memakai
+# minimum itu sebagai escrow efektif, TAPI tidak pernah di atas
+# ESCROW_MAX_FLOP: miner seperti itu dilewati. Bawaan 1,0 = tidak ada
+# sesi di atas 1,0 FLOP sampai user menaikkannya dengan sadar.
+$ESCROW_MAX_FLOP = 1.0
+
+# Mode uji terawasi SATU sesi: 1 = fase belanja menjalankan TEPAT satu
+# sesi (hasil apa pun), lalu bot berhenti sendiri dengan rapi setelah
+# ronde itu. Dipakai untuk uji escrow 3,5 yang diawasi: set
+# ESCROW_MAX_FLOP = 3.5 dan TEST_SINGLE_SESSION = 1, jalankan manual
+# sambil diawasi, bot berhenti sendiri setelah satu sesi. Bawaan 0.
+$TEST_SINGLE_SESSION = 0
+
 # Cadangan saldo yang TIDAK pernah dibelanjakan (untuk fee chain).
 # Sesi baru hanya dibuka bila saldo bebas > ESCROW_FLOP + RESERVE_FLOP.
 $RESERVE_FLOP = 0.5
@@ -104,6 +120,7 @@ $ErrorActionPreference = "Continue"
 $script:State = $null
 $script:RpcFailStreak = 0
 $script:AbortRound = $false
+$script:StopAfterRound = $false
 
 # ==================== HELPER DASAR ====================
 function Write-Log([string]$Msg) {
@@ -149,6 +166,17 @@ function Get-FieldString($Obj, [string[]]$Names) {
   foreach ($n in $Names) {
     $p = $Obj.PSObject.Properties[$n]
     if ($p -and ($p.Value -is [string]) -and $p.Value.Length -gt 0) { return $p.Value }
+  }
+  return $null
+}
+
+function Get-FieldNumber($Obj, [string[]]$Names) {
+  if ($null -eq $Obj) { return $null }
+  foreach ($n in $Names) {
+    $p = $Obj.PSObject.Properties[$n]
+    if ($p -and $null -ne $p.Value -and -not (($p.Value -is [string]) -and $p.Value.Length -eq 0)) {
+      try { return [double]$p.Value } catch { }
+    }
   }
   return $null
 }
@@ -337,6 +365,7 @@ function Invoke-ClaimPhase {
     return "skipped"
   }
 
+  $rawLogged = $false
   for ($i = 1; $i -le $CLAIM_MAX_ATTEMPTS; $i++) {
     $ts = Get-Date -Format "HH:mm:ss"
     $nonceArg = if ($script:State.pendingNonce) { " --nonce $($script:State.pendingNonce)" } else { "" }
@@ -360,8 +389,18 @@ function Invoke-ClaimPhase {
       return "granted"
     }
 
-    $status = if ($json) { $json.status } else { "?" }
+    $status = if ($json -and $null -ne $json.status -and ([string]$json.status).Length -gt 0) { $json.status } else { "?" }
     $reason = if ($json -and $json.reason) { $json.reason } elseif ($json -and $json.error) { $json.error } else { "unknown" }
+    if ($status -eq "?") {
+      # Status kosong/hilang terlihat di log run pertama (percobaan
+      # ke-12): perlakukan sebagai percobaan transient biasa dengan
+      # jeda normal di bawah, dan catat respons mentah sekali per
+      # ronde untuk diagnosis.
+      if (-not $rawLogged) {
+        Write-Log ("klaim: respons faucet tanpa status (transient) - mentah: " + (Truncate (($text -replace "\s+", " ")) 300))
+        $rawLogged = $true
+      }
+    }
     Write-Log "[$ts] claim attempt $i `"status`": $status `"reason`": `"$reason`""
 
     if ($reason -eq "agent_spend_missing") {
@@ -411,6 +450,12 @@ function Find-ChannelId([string]$Text) {
   if ($m.Success) { return $m.Groups[1].Value.ToLower() }
   $m2 = [regex]::Match($Text, 'channel[^0-9a-fA-F]{0,20}(0x[0-9a-fA-F]{64})', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
   if ($m2.Success) { return $m2.Groups[1].Value.ToLower() }
+  # Fallback longgar (perbaikan 10 Des): hex 0x+64 pertama di teks.
+  # Pola berkunci "channel" di atas selalu didahulukan; id hasil
+  # fallback tetap dicatat ke state - housekeeping akan menandainya
+  # "missing" bila ternyata bukan channel.
+  $m3 = [regex]::Match($Text, '(0x[0-9a-fA-F]{64})')
+  if ($m3.Success) { return $m3.Groups[1].Value.ToLower() }
   return $null
 }
 
@@ -445,11 +490,13 @@ function Set-ChannelStatus($Cid, [string]$Status, $SettleTx) {
 }
 
 # ==================== PICK MINER ====================
-# Skema JSON endpoint pick tidak pernah tercatat persis di catatan
-# kita, jadi parser ini defensif: mencoba beberapa nama field yang
-# masuk akal, di tingkat atas maupun di dalam objek miner. Keluaran
-# mentah pick pertama tiap fase belanja ditulis ke log supaya format
-# aslinya bisa diverifikasi pada run pertama yang diawasi.
+# Skema JSON endpoint pick TERKONFIRMASI dari log run pertama
+# 10 Des 2026: {"model","miner","endpoint","max_flop",
+# "min_escrow_flop","waiting","in_progress","note","command"} di
+# tingkat atas. Parser mengutamakan nama field terkonfirmasi itu dan
+# mempertahankan fallback ringan (varian nama + objek miner
+# bersarang) untuk berjaga bila direktori berubah lagi. Keluaran
+# mentah pick pertama tiap fase belanja tetap ditulis ke log.
 function Get-PickMiner {
   $flopParam = $ESCROW_FLOP.ToString("0.##", [Globalization.CultureInfo]::InvariantCulture)
   $url = $PICK_URL_BASE + "?model=" + $MODEL + "&flop=" + $flopParam
@@ -474,6 +521,9 @@ function Get-PickMiner {
     try { $name = ([Uri]$endpoint).Host.Split(".")[0] } catch { $name = "?" }
   }
 
+  $minEscrow = Get-FieldNumber $resp @("min_escrow_flop", "minEscrowFlop", "min_escrow", "minEscrow")
+  if ($null -eq $minEscrow -and $resp.miner) { $minEscrow = Get-FieldNumber $resp.miner @("min_escrow_flop", "minEscrowFlop", "min_escrow", "minEscrow") }
+
   if (-not $addr -or -not $endpoint) {
     Write-Log ("pick tidak terbaca (alamat/endpoint kosong). Mentah: " + (Truncate (($resp | ConvertTo-Json -Depth 6 -Compress)) 400))
     return $null
@@ -482,6 +532,7 @@ function Get-PickMiner {
     Address = $addr
     Endpoint = $endpoint
     Name = $name
+    MinEscrowFlop = $minEscrow
     RawJson = ($resp | ConvertTo-Json -Depth 6 -Compress)
   }
 }
@@ -492,11 +543,11 @@ function Get-PickMiner {
 # Keluaran dialihkan ke file dan DIPANTAU selama sesi berjalan: id
 # channel dicatat ke state begitu muncul. Timeout keras: pohon proses
 # dimatikan dengan taskkill /T /F.
-function Invoke-SessionRun($Miner) {
+function Invoke-SessionRun($Miner, [double]$EscrowFlop) {
   $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
   $outPath = Join-Path $ScriptRoot "session-out-$stamp.txt"
   $errPath = Join-Path $ScriptRoot "session-err-$stamp.txt"
-  $escrowStr = $ESCROW_FLOP.ToString("0.##", [Globalization.CultureInfo]::InvariantCulture)
+  $escrowStr = $EscrowFlop.ToString("0.##", [Globalization.CultureInfo]::InvariantCulture)
   $cmdLine = "npx --yes @flop-labs/cli@$CLI_VERSION --network testnet --keystore `"$Keystore`" --password-env FLOP_PW session run --via force --miner $($Miner.Address) --endpoint $($Miner.Endpoint) --model $MODEL --max-flop $escrowStr --max-tokens $MAX_TOKENS --max-duration $MAX_DURATION_SEC --prompt `"$PROMPT_TEXT`" --json"
 
   Write-Log ("sesi mulai: miner " + $Miner.Name + " (" + (Short-Addr $Miner.Address) + ") escrow " + $escrowStr + " FLOP endpoint " + $Miner.Endpoint)
@@ -520,8 +571,13 @@ function Invoke-SessionRun($Miner) {
     }
     Start-Sleep -Seconds 5
     $proc.Refresh()
-    if (-not $channelRecorded -and (Test-Path $outPath)) {
-      $partial = Get-Content $outPath -Raw -ErrorAction SilentlyContinue
+    if (-not $channelRecorded) {
+      # Pindai stdout DAN stderr selama sesi berjalan (perbaikan
+      # 10 Des: sebelumnya hanya stdout) supaya id channel tertangkap
+      # sebelum timeout bila CLI menulisnya ke salah satu aliran.
+      $partial = ""
+      if (Test-Path $outPath) { $partial += (Get-Content $outPath -Raw -ErrorAction SilentlyContinue) }
+      if (Test-Path $errPath) { $partial += "`n" + (Get-Content $errPath -Raw -ErrorAction SilentlyContinue) }
       $cid = Find-ChannelId $partial
       if ($cid) {
         $channelRecorded = $cid
@@ -703,37 +759,76 @@ function Invoke-SpendPhase {
     Update-BalanceFromCheck $chk
 
     $free = [double]$chk.freeFlop
-    if (-not ($free -gt ($ESCROW_FLOP + $RESERVE_FLOP))) {
-      Write-Log ("saldo bebas " + (Fmt-Flop $free) + " FLOP tidak cukup untuk sesi baru (syarat: > escrow " + (Fmt-Flop $ESCROW_FLOP) + " + cadangan " + (Fmt-Flop $RESERVE_FLOP) + ")")
+    if (-not ($free -gt ($ESCROW_MAX_FLOP + $RESERVE_FLOP))) {
+      Write-Log ("saldo bebas " + (Fmt-Flop $free) + " FLOP tidak cukup untuk sesi baru (syarat: > escrow maks " + (Fmt-Flop $ESCROW_MAX_FLOP) + " + cadangan " + (Fmt-Flop $RESERVE_FLOP) + ")")
       return
     }
 
-    # Pilih miner SEGAR dari direktori untuk sesi ini; maksimal 5 pick
-    # untuk melewati blacklist/cooldown.
+    # Pilih miner SEGAR dari direktori untuk sesi ini. Pick yang kena
+    # blacklist/cooldown/min-escrow di atas cap dihitung "dilewati";
+    # miner SAMA yang dilewati 2x berturut-turut mengakhiri fase
+    # belanja ronde ini (direktori cenderung mengembalikan miner yang
+    # sama berulang - terlihat di log run pertama: m2 5x).
     $miner = $null
+    $effEscrow = $ESCROW_FLOP
+    $skipAddr = $null
+    $skipCount = 0
+    $minEscrowSeen = $null
+    $minEscrowSkipLogged = $false
     for ($t = 1; $t -le 5; $t++) {
       $cand = Get-PickMiner
       if ($null -eq $cand) { break }
       if ($t -eq 1) { Write-Log ("pick mentah (verifikasi format): " + (Truncate $cand.RawJson 400)) }
-      if (Test-Blacklisted $cand) {
-        Write-Log ("pick kena blacklist: " + $cand.Name + " (" + (Short-Addr $cand.Address) + ") - ambil pick lagi")
+
+      $skipReason = $null
+      if (Test-Blacklisted $cand) { $skipReason = "blacklist" }
+      elseif (Test-MinerCooling $cand.Address) { $skipReason = "cooldown" }
+      elseif ($null -ne $cand.MinEscrowFlop -and $cand.MinEscrowFlop -gt $ESCROW_MAX_FLOP) {
+        $skipReason = "min-escrow"
+        if ($null -eq $minEscrowSeen -or $cand.MinEscrowFlop -lt $minEscrowSeen) { $minEscrowSeen = $cand.MinEscrowFlop }
+      }
+
+      if ($skipReason) {
+        if ($skipReason -eq "blacklist") {
+          Write-Log ("pick kena blacklist: " + $cand.Name + " (" + (Short-Addr $cand.Address) + ") - ambil pick lagi")
+        } elseif ($skipReason -eq "cooldown") {
+          Write-Log ("pick sedang cooldown: " + $cand.Name + " (" + (Short-Addr $cand.Address) + ") - ambil pick lagi")
+        } elseif (-not $minEscrowSkipLogged) {
+          Write-Log ("direktori: escrow minimum miner ini " + (Fmt-Flop $cand.MinEscrowFlop) + " FLOP di atas cap kita " + (Fmt-Flop $ESCROW_MAX_FLOP) + " FLOP - dilewati")
+          $minEscrowSkipLogged = $true
+        }
+        if ($skipAddr -eq $cand.Address) { $skipCount++ } else { $skipAddr = $cand.Address; $skipCount = 1 }
+        if ($skipCount -ge 2) {
+          Write-Log ("miner yang sama dilewati 2x berturut-turut (" + $skipReason + ") - berhenti ambil pick ronde ini")
+          break
+        }
         Start-Sleep -Seconds 3
         continue
       }
-      if (Test-MinerCooling $cand.Address) {
-        Write-Log ("pick sedang cooldown: " + $cand.Name + " (" + (Short-Addr $cand.Address) + ") - ambil pick lagi")
-        Start-Sleep -Seconds 3
-        continue
+
+      # Escrow efektif: hormati minimum miner bila di atas keinginan
+      # kita, selama masih di bawah plafon keras ESCROW_MAX_FLOP.
+      if ($null -ne $cand.MinEscrowFlop -and $cand.MinEscrowFlop -gt $effEscrow) {
+        $effEscrow = [double]$cand.MinEscrowFlop
+        Write-Log ("escrow efektif dinaikkan ke minimum miner: " + (Fmt-Flop $effEscrow) + " FLOP")
       }
       $miner = $cand
       break
     }
     if ($null -eq $miner) {
-      Write-Log "tidak ada miner yang bisa dipakai dari direktori pick - fase belanja selesai ronde ini"
+      if ($null -ne $minEscrowSeen) {
+        Write-Log ("tidak ada miner yang bisa dipakai - escrow minimum direktori saat ini " + (Fmt-Flop $minEscrowSeen) + " FLOP, di atas cap kita " + (Fmt-Flop $ESCROW_MAX_FLOP) + " FLOP; fase belanja selesai ronde ini")
+      } else {
+        Write-Log "tidak ada miner yang bisa dipakai dari direktori pick - fase belanja selesai ronde ini"
+      }
+      return
+    }
+    if (-not ($free -gt ($effEscrow + $RESERVE_FLOP))) {
+      Write-Log ("saldo bebas " + (Fmt-Flop $free) + " FLOP tidak cukup untuk escrow efektif " + (Fmt-Flop $effEscrow) + " + cadangan " + (Fmt-Flop $RESERVE_FLOP) + " - fase belanja selesai ronde ini")
       return
     }
 
-    $run = Invoke-SessionRun $miner
+    $run = Invoke-SessionRun $miner $effEscrow
 
     if ($run.TimedOut) {
       Set-MinerFailure $miner.Address "timeout sesi (CLI menggantung)"
@@ -745,19 +840,28 @@ function Invoke-SpendPhase {
         Write-Log "sesi TIMEOUT tanpa id channel yang terbaca - pantau saldo; jangan buka sesi baru sebelum jelas"
       }
       Write-Log "fase belanja BERHENTI ronde ini setelah timeout (pelajaran 9 Des: jangan rantai percobaan buta)"
+      if ($TEST_SINGLE_SESSION -eq 1) {
+        $script:StopAfterRound = $true
+        Write-Log "TEST_SINGLE_SESSION aktif: satu sesi (timeout) selesai - bot berhenti sendiri setelah ronde ini"
+      }
       return
     }
 
     $parsed = Parse-Settle $run.Text
     if ($parsed.Verified) {
-      $script:State.settledSpendSinceGrant = [double]$script:State.settledSpendSinceGrant + $ESCROW_FLOP
+      $script:State.settledSpendSinceGrant = [double]$script:State.settledSpendSinceGrant + $effEscrow
       $script:State.totals.sessionsSettled = [int]$script:State.totals.sessionsSettled + 1
-      $script:State.totals.totalSettledSpend = [double]$script:State.totals.totalSettledSpend + $ESCROW_FLOP
+      $script:State.totals.totalSettledSpend = [double]$script:State.totals.totalSettledSpend + $effEscrow
       if ($parsed.Channel) { Set-ChannelStatus $parsed.Channel "settled" $parsed.SettleTx }
       Clear-MinerCooldown $miner.Address
       Save-State
       $settledThisPhase++
       Write-Log ("SESI SETTLE: miner " + $miner.Name + " channel " + $parsed.Channel + " settle_tx " + $parsed.SettleTx + " | belanja settle sejak grant: " + (Fmt-Flop $script:State.settledSpendSinceGrant) + " FLOP")
+      if ($TEST_SINGLE_SESSION -eq 1) {
+        $script:StopAfterRound = $true
+        Write-Log "TEST_SINGLE_SESSION aktif: satu sesi (settle) selesai - bot berhenti sendiri setelah ronde ini"
+        return
+      }
       Start-Sleep -Seconds 5
       continue
     }
@@ -777,6 +881,10 @@ function Invoke-SpendPhase {
     }
     Write-Log "sesi TIDAK settle terverifikasi - fase belanja berhenti ronde ini"
     Write-Log ("cuplikan keluaran sesi: " + (Truncate (($run.Text -replace "\s+", " ")) 300))
+    if ($TEST_SINGLE_SESSION -eq 1) {
+      $script:StopAfterRound = $true
+      Write-Log "TEST_SINGLE_SESSION aktif: satu sesi (tidak terverifikasi) selesai - bot berhenti sendiri setelah ronde ini"
+    }
     return
   }
 }
@@ -869,11 +977,12 @@ try {
 
   $script:State = Load-State
   Save-State
-  Write-Log ("bot mulai | alamat " + $Address + " | escrow " + (Fmt-Flop $ESCROW_FLOP) + " | target belanja " + (Fmt-Flop $SPEND_TARGET_FLOP) + " | ronde tiap " + $ROUND_MINUTES + " menit | berhenti: buat file stop.txt")
+  Write-Log ("bot mulai | alamat " + $Address + " | escrow " + (Fmt-Flop $ESCROW_FLOP) + " (maks " + (Fmt-Flop $ESCROW_MAX_FLOP) + ") | target belanja " + (Fmt-Flop $SPEND_TARGET_FLOP) + " | ronde tiap " + $ROUND_MINUTES + " menit | berhenti: buat file stop.txt")
 
   while ($true) {
     if (Test-Path $StopFile) { Write-Log "stop.txt ditemukan - bot berhenti dengan rapi"; break }
     Invoke-Round
+    if ($script:StopAfterRound) { Write-Log "berhenti internal (mode uji satu sesi) - bot berhenti dengan rapi"; break }
     $slept = 0
     $target = $ROUND_MINUTES * 60
     while ($slept -lt $target) {

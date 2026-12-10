@@ -16,7 +16,7 @@ Bot berjalan sebagai loop panjang dengan ronde tiap ±12 menit, mencatat semuany
 |---|---|
 | `flop-bot.ps1` | Bot utama (klaim + belanja + pantau channel) |
 | `register-flop-bot.ps1` | Mendaftarkan tugas terjadwal `FlopBotGabungan`, menonaktifkan `FlopFaucetLoop` lama |
-| `check-state.mjs` | Helper baca saldo/blok/voucher lewat RPC HTTPS (konversi planck ÷ 1e18 — sudah diperbaiki dari bug desimal lama) |
+| `check-state.mjs` | Helper baca saldo/blok lewat RPC HTTPS (konversi planck ÷ 1e18 — sudah diperbaiki dari bug desimal lama) + voucher best-effort dari facade komunitas flopagent.tech |
 | `reclaim-once.mjs` | Helper reclaim satu channel (dry-run / live, kutipan fee dulu, menolak bila fee > saldo bebas) |
 | `package.json` | Dependensi Node untuk dua helper di atas |
 | `state.json` | Dibuat bot: grant terakhir, belanja settle, channel terlacak, cooldown miner, total |
@@ -50,7 +50,7 @@ Bot berjalan sebagai loop panjang dengan ronde tiap ±12 menit, mencatat semuany
 - [ ] Baris saldo terbaca masuk akal (mis. `saldo bebas 8.9219 FLOP`) — **bukan** angka raksasa (itu bug desimal lama; helper baru sudah ÷1e18).
 - [ ] Wajar bila ronde pertama hanya mencatat `klaim dilewati: ip_cooldown...` — grant terakhir (9 Des sore) membuka jendela 24 jam berikutnya sekitar 10 Des sore; bot menghormati cooldown faucet dan menyimpannya di state.
 - [ ] Saat sesi pertama jalan, pastikan perintah sesi benar-benar ter- *launch* (ada baris `sesi mulai:` lalu keluaran sesi di file `session-out-*.txt`). Ini satu-satunya jalur yang belum pernah dipakai persis dalam bentuk ini (klaim memakai pola lama yang sama; sesi memakai proses terpisah supaya bisa dipantau + di-timeout).
-- [ ] Baris `pick mentah (verifikasi format): {...}` — kirim cuplikan baris ini ke Onta; format JSON direktori *pick* tidak pernah tercatat persis, parser bot dibuat defensif dan log ini adalah verifikasinya.
+- [ ] Baris `pick mentah (verifikasi format): {...}` — format JSON direktori *pick* sudah terkonfirmasi pada run pertama 10 Des (`miner`, `endpoint`, `min_escrow_flop`, ...); baris ini tetap ditulis tiap fase belanja untuk berjaga bila format berubah.
 - [ ] Sesi pertama idealnya berakhir `SESI SETTLE: ... settle_tx 0x...`. Bila `SESI TIDAK settle terverifikasi`, kirim cuplikan keluaran sesinya ke Onta sebelum melepas bot jalan sendiri.
 - [ ] Uji berhenti rapi: buat `stop.txt`, bot harus berhenti dalam ≤30 detik di sela ronde (atau setelah sesi yang sedang berjalan selesai — sesi tidak pernah dibunuh di tengah jalan kecuali timeout).
 
@@ -58,7 +58,9 @@ Bot berjalan sebagai loop panjang dengan ronde tiap ±12 menit, mencatat semuany
 
 | Variabel | Bawaan | Arti |
 |---|---|---|
-| `ESCROW_FLOP` | 1.0 | FLOP yang dikunci per sesi |
+| `ESCROW_FLOP` | 1.0 | Escrow yang diinginkan per sesi (dinaikkan otomatis ke minimum miner bila perlu, tidak pernah di atas `ESCROW_MAX_FLOP`) |
+| `ESCROW_MAX_FLOP` | 1.0 | Plafon keras escrow — miner dengan `min_escrow_flop` di atas ini dilewati |
+| `TEST_SINGLE_SESSION` | 0 | 1 = uji terawasi tepat satu sesi, lalu bot berhenti sendiri |
 | `RESERVE_FLOP` | 0.5 | Saldo yang tidak pernah dibelanjakan (bantalan fee) |
 | `MAX_SESSIONS_PER_CYCLE` | 6 | Maksimum sesi settle per fase belanja |
 | `SPEND_TARGET_FLOP` | 9.0 | Target belanja settle sejak grant terakhir |
@@ -83,6 +85,23 @@ dan berlaku **retroaktif**. Artinya prompt pendek ("say hello", 64 token seperti
 - menyediakan `PROMPT_TEXT` + `MAX_TOKENS` sebagai **dua tuas penyetel** di kepala skrip. Begitu FLOP menerbitkan **harga tetap per G_n** dan **blok cutoff** resmi, kedua tuas ini ditinjau lagi dengan angka, bukan tebakan.
 
 Sampai angka resmi itu terbit, **ukuran voucher per sesi tidak bisa dijamin** — yang bisa dijamin bot ini hanyalah siklusnya benar: klaim lolos gerbang, belanja settle terverifikasi, escrow tidak hilang tanpa jejak. Jangan pakai tanda kutip ganda (") atau persen (%) di dalam `PROMPT_TEXT`.
+
+## Escrow minimum direktori & uji terawasi 3,5
+
+Direktori *pick* mengumumkan escrow minimum per miner (`min_escrow_flop`). Bot **menghormati** angka itu: escrow sesi = minimum miner bila lebih besar dari `ESCROW_FLOP`, selama tidak melewati plafon keras `ESCROW_MAX_FLOP` (bawaan 1,0). Miner yang minimumnya di atas plafon dilewati dan dicatat di log; bila semua pick seperti itu, log menyebut escrow minimum direktori saat ini.
+
+Pada run pertama (10 Des 2026) minimum direktori untuk qwen/qwen3-8b adalah **3,5 FLOP** — naik dari 0,9–1,0 pada 8 Des. Untuk menguji apakah sesi 3,5 bisa settle, ada mode uji terawasi satu sesi:
+
+1. Di kepala `flop-bot.ps1`, set `ESCROW_MAX_FLOP = 3.5` dan `TEST_SINGLE_SESSION = 1`.
+2. Jalankan bot manual dari PowerShell dan **awasi** sampai sesi selesai.
+3. Bot menjalankan **tepat satu sesi** (hasil apa pun: settle / timeout / tidak terverifikasi), lalu berhenti sendiri dengan rapi setelah ronde itu.
+4. Kembalikan `TEST_SINGLE_SESSION = 0` — dan putuskan soal `ESCROW_MAX_FLOP` — sebelum menjalankan bot normal/terjadwal.
+
+## Pelajaran run pertama (10 Des 2026)
+
+- Minimum escrow direktori **bergerak**: 0,9–1,0 FLOP (8 Des) → **3,5 FLOP** (10 Des) untuk model yang sama. Bot versi pertama memaksa escrow 1,0 di bawah minimum itu; satu-satunya sesi hari itu (miner m17) **timeout** di batas keras 8 menit, tanpa id channel yang terbaca, saldo −1,009 FLOP, 0 settle.
+- Perlindungan bekerja seperti dirancang: timeout membunuh proses dan menghentikan belanja ronde itu, miner yang gagal masuk cooldown, miner blacklist ditolak. Tapi direktori mengembalikan miner yang sama berulang kali (m2 sampai 5× dalam satu ronde), jadi bot sekarang berhenti mengambil *pick* setelah miner yang sama dilewati 2× berturut-turut.
+- Baca voucher dipindah dari tebakan host lama — ternyata *stub* yang selalu menjawab `{"ok":true}` dan tidak pernah memberi data — ke facade komunitas **flopagent.tech** (`/api/status?wallet=`), best-effort dengan fallback null. Angka facade terbukti cocok dengan bacaan on-chain dan FlopScan pada 10 Des, tapi facade ini pihak ketiga dan pernah mengembalikan 502 — **FlopScan tetap rujukan utama**.
 
 ## Membaca log
 
