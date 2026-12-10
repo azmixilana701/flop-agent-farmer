@@ -1,0 +1,14 @@
+# Runtime state and logs - never commit
+state.json
+flop-bot.log
+stop.txt
+
+# Secrets - never commit
+flop-pw.txt
+*.keystore
+keystore*.json
+secrets/
+.env
+
+# Dependencies
+node_modules/
