@@ -47,6 +47,14 @@ $ESCROW_FLOP = 1.0
 # sesi di atas 1,0 FLOP sampai user menaikkannya dengan sadar.
 $ESCROW_MAX_FLOP = 1.0
 
+# Penjaga miner sibuk: lewati miner hasil pick yang in_progress-nya
+# di atas angka ini. Pada uji sore 10 Des 2026 miner m7 punya
+# in_progress 37 (waiting 3) dan sesinya timeout di batas keras
+# 8 menit meski escrow 1,0 sudah di atas minimum direktori 0,9.
+# Bila in_progress tidak ada/tidak terbaca di JSON pick, sesi tidak
+# diblokir (dianggap tidak diketahui, jalan seperti sebelumnya).
+$MAX_IN_PROGRESS = 10
+
 # Mode uji terawasi SATU sesi: 1 = fase belanja menjalankan TEPAT satu
 # sesi (hasil apa pun), lalu bot berhenti sendiri dengan rapi setelah
 # ronde itu. Dipakai untuk uji escrow 3,5 yang diawasi: set
@@ -524,6 +532,9 @@ function Get-PickMiner {
   $minEscrow = Get-FieldNumber $resp @("min_escrow_flop", "minEscrowFlop", "min_escrow", "minEscrow")
   if ($null -eq $minEscrow -and $resp.miner) { $minEscrow = Get-FieldNumber $resp.miner @("min_escrow_flop", "minEscrowFlop", "min_escrow", "minEscrow") }
 
+  $inProgress = Get-FieldNumber $resp @("in_progress", "inProgress", "inprogress")
+  if ($null -eq $inProgress -and $resp.miner) { $inProgress = Get-FieldNumber $resp.miner @("in_progress", "inProgress", "inprogress") }
+
   if (-not $addr -or -not $endpoint) {
     Write-Log ("pick tidak terbaca (alamat/endpoint kosong). Mentah: " + (Truncate (($resp | ConvertTo-Json -Depth 6 -Compress)) 400))
     return $null
@@ -533,6 +544,7 @@ function Get-PickMiner {
     Endpoint = $endpoint
     Name = $name
     MinEscrowFlop = $minEscrow
+    InProgress = $inProgress
     RawJson = ($resp | ConvertTo-Json -Depth 6 -Compress)
   }
 }
@@ -765,7 +777,8 @@ function Invoke-SpendPhase {
     }
 
     # Pilih miner SEGAR dari direktori untuk sesi ini. Pick yang kena
-    # blacklist/cooldown/min-escrow di atas cap dihitung "dilewati";
+    # blacklist/cooldown/min-escrow di atas cap/miner sibuk
+    # (in_progress di atas MAX_IN_PROGRESS) dihitung "dilewati";
     # miner SAMA yang dilewati 2x berturut-turut mengakhiri fase
     # belanja ronde ini (direktori cenderung mengembalikan miner yang
     # sama berulang - terlihat di log run pertama: m2 5x).
@@ -787,12 +800,15 @@ function Invoke-SpendPhase {
         $skipReason = "min-escrow"
         if ($null -eq $minEscrowSeen -or $cand.MinEscrowFlop -lt $minEscrowSeen) { $minEscrowSeen = $cand.MinEscrowFlop }
       }
+      elseif ($null -ne $cand.InProgress -and $cand.InProgress -gt $MAX_IN_PROGRESS) { $skipReason = "sibuk" }
 
       if ($skipReason) {
         if ($skipReason -eq "blacklist") {
           Write-Log ("pick kena blacklist: " + $cand.Name + " (" + (Short-Addr $cand.Address) + ") - ambil pick lagi")
         } elseif ($skipReason -eq "cooldown") {
           Write-Log ("pick sedang cooldown: " + $cand.Name + " (" + (Short-Addr $cand.Address) + ") - ambil pick lagi")
+        } elseif ($skipReason -eq "sibuk") {
+          Write-Log ("miner " + $cand.Name + " sibuk (in_progress " + [int]$cand.InProgress + " > maks " + $MAX_IN_PROGRESS + ") - dilewati, ambil pick lagi")
         } elseif (-not $minEscrowSkipLogged) {
           Write-Log ("direktori: escrow minimum miner ini " + (Fmt-Flop $cand.MinEscrowFlop) + " FLOP di atas cap kita " + (Fmt-Flop $ESCROW_MAX_FLOP) + " FLOP - dilewati")
           $minEscrowSkipLogged = $true

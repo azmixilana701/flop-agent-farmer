@@ -60,6 +60,7 @@ Bot berjalan sebagai loop panjang dengan ronde tiap ±12 menit, mencatat semuany
 |---|---|---|
 | `ESCROW_FLOP` | 1.0 | Escrow yang diinginkan per sesi (dinaikkan otomatis ke minimum miner bila perlu, tidak pernah di atas `ESCROW_MAX_FLOP`) |
 | `ESCROW_MAX_FLOP` | 1.0 | Plafon keras escrow — miner dengan `min_escrow_flop` di atas ini dilewati |
+| `MAX_IN_PROGRESS` | 10 | Penjaga miner sibuk — miner hasil *pick* dengan `in_progress` di atas ini dilewati dan diambil *pick* lagi; bila field itu tidak terbaca, sesi tidak diblokir |
 | `TEST_SINGLE_SESSION` | 0 | 1 = uji terawasi tepat satu sesi, lalu bot berhenti sendiri |
 | `RESERVE_FLOP` | 0.5 | Saldo yang tidak pernah dibelanjakan (bantalan fee) |
 | `MAX_SESSIONS_PER_CYCLE` | 6 | Maksimum sesi settle per fase belanja |
@@ -97,6 +98,14 @@ Pada run pertama (10 Des 2026) minimum direktori untuk qwen/qwen3-8b adalah **3,
 3. Bot menjalankan **tepat satu sesi** (hasil apa pun: settle / timeout / tidak terverifikasi), lalu berhenti sendiri dengan rapi setelah ronde itu.
 4. Kembalikan `TEST_SINGLE_SESSION = 0` — dan putuskan soal `ESCROW_MAX_FLOP` — sebelum menjalankan bot normal/terjadwal.
 
+**Varian diagnostik:** set `MAX_TOKENS = 256` dan `TEST_SINGLE_SESSION = 1` (escrow/plafon seperti biasa) untuk satu sesi terawasi. Ini uji satu variabel — vouchernya memang kecil, tujuannya hanya menjawab apakah sesi bisa *settle* sekarang dengan beban keluaran yang lebih ringan. Kembalikan `MAX_TOKENS = 1024` dan `TEST_SINGLE_SESSION = 0` sesudahnya.
+
+## Pelajaran uji 10 Des 2026 sore
+
+- Sesi uji terawasi (miner m7, escrow 1,0, minimum direktori sudah turun ke 0,9 — jadi escrow **di atas** minimum) tetap **timeout** di batas keras 8 menit, tanpa id channel yang terbaca. Hipotesis "timeout karena escrow di bawah minimum" gugur sebagai penyebab tunggal.
+- *Pick* m7 menunjukkan `in_progress: 37`, `waiting: 3` — miner sangat terbebani. Tersangka tersisa: miner kelebihan beban + beban `MAX_TOKENS = 1024` tidak selesai dalam 8 menit, atau CLI menggantung sebelum channel terbuka.
+- Karena itu ditambah penjaga miner sibuk `MAX_IN_PROGRESS` (bawaan 10): miner hasil *pick* yang `in_progress`-nya di atas angka itu dilewati dengan satu baris log per lewatan, lalu diambil *pick* lagi; aturan miner-sama-dilewati-2×-berturut-turut tetap berlaku. Bila `in_progress` tidak ada/tidak terbaca, sesi tidak diblokir.
+
 ## Pelajaran run pertama (10 Des 2026)
 
 - Minimum escrow direktori **bergerak**: 0,9–1,0 FLOP (8 Des) → **3,5 FLOP** (10 Des) untuk model yang sama. Bot versi pertama memaksa escrow 1,0 di bawah minimum itu; satu-satunya sesi hari itu (miner m17) **timeout** di batas keras 8 menit, tanpa id channel yang terbaca, saldo −1,009 FLOP, 0 settle.
@@ -111,6 +120,7 @@ Baris-baris penting di `flop-bot.log`:
 - `SESI SETTLE: ... settle_tx 0x...` — satu sesi terbukti settle kooperatif; penghitung belanja naik.
 - `klaim dilewati: ...` — normal: jendela 24 jam belum terbuka, gerbang belanja 0,5 FLOP belum terpenuhi, atau cooldown IP tersimpan.
 - `*** GERBANG BELANJA: ... agent_spend_missing ...` — faucet menilai belanja settle belum cukup; bot menaikkan syarat internalnya 0,5 FLOP dan lanjut belanja dulu.
+- `miner m7 sibuk (in_progress 37 > maks 10) - dilewati, ambil pick lagi` — penjaga miner sibuk bekerja; bot mengambil *pick* lain.
 - `TIMEOUT: sesi melewati 8 menit` — CLI menggantung dan dimatikan; miner masuk cooldown berlipat (2 → 4 → 8 → maks 12 jam); fase belanja berhenti ronde itu. Ini perilaku yang disengaja (pelajaran 9 Des).
 - `channel tercatat di state SEGERA: 0x...` — id channel sesi yang sedang berjalan sudah diamankan di `state.json`.
 - `reclaim berhasil: escrow channel ... kembali ke wallet` — channel nyangkut yang expired berhasil ditarik pulang.
