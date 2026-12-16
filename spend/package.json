@@ -1,0 +1,1 @@
+{"dependencies":{"@flop-labs/sdk":"0.17.1","@polkadot/api":"^17.0.2","@polkadot/keyring":"^14.0.3","@polkadot/util":"^14.0.3","@polkadot/util-crypto":"^14.0.3"},"description":"FLOP testnet spend bot: settled inference sessions via @flop-labs/sdk (maxFeeMultiplierRaw 120x). Run: npm install (once).","name":"flop-spend-bot","private":true,"type":"module","version":"1.1.0"}
