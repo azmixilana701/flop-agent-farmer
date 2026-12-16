@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="DejaVu Sans, Arial, sans-serif">
+  <rect width="1200" height="630" fill="#0d1117"/>
+  <rect x="40" y="40" width="1120" height="550" rx="24" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <rect x="40" y="40" width="1120" height="12" rx="6" fill="#3fb950"/>
+  <text x="80" y="118" font-size="40" font-weight="bold" fill="#e6edf3">FLOP Testnet — Proof of Status</text>
+  <text x="80" y="158" font-size="24" font-family="monospace" fill="#8b949e">16 December 2026 · wallet 5CEq…Jutdg</text>
+  <rect x="80" y="190" width="480" height="160" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <text x="108" y="232" font-size="19" font-weight="bold" fill="#8b949e">FREE BALANCE / SALDO BEBAS</text>
+  <text x="108" y="298" font-size="52" font-weight="bold" fill="#3fb950">45,4204 FLOP</text>
+  <text x="108" y="334" font-size="21" fill="#e6edf3">28,45 → 45,42 in one day</text>
+  <rect x="640" y="190" width="480" height="160" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <text x="668" y="232" font-size="19" font-weight="bold" fill="#8b949e">AGENT VOUCHERS</text>
+  <text x="668" y="298" font-size="52" font-weight="bold" fill="#3fb950">27,4</text>
+  <text x="668" y="334" font-size="21" fill="#e6edf3">+3,5 per settled session</text>
+  <text x="80" y="418" font-size="24" font-weight="bold" fill="#58a6ff">Method that worked / Metode yang terbukti:</text>
+  <circle cx="90" cy="452" r="6" fill="#3fb950"/>
+  <text x="112" y="460" font-size="23" fill="#e6edf3">Escrow 3,5 session settles → voucher +3,5</text>
+  <circle cx="90" cy="490" r="6" fill="#3fb950"/>
+  <text x="112" y="498" font-size="23" fill="#e6edf3">Settled spend opens faucet refill → 10 FLOP claim lands</text>
+  <circle cx="90" cy="528" r="6" fill="#3fb950"/>
+  <text x="112" y="536" font-size="23" fill="#e6edf3">Claim loop wait-mode + spend bot, side by side — cycle keeps turning</text>
+  <text x="80" y="572" font-size="19" fill="#8b949e">Testnet only. Vouchers are a score, not a token — no guaranteed conversion.</text>
+</svg>

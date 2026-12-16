@@ -11,8 +11,13 @@ the SDK directly opened channels successfully.
 
 **Proven 16 Dec 2026 (escrow 3.5 method):** a settled escrow-3.5 session
 raised vouchers by **+3.5**, opened a **10 FLOP** faucet refill claim
-(refill = max(10, 2x settled spend)), and the cycle turned **twice in one
-day** — balance 28.45 → 39.76 FLOP.
+(refill = max(10, 2x settled spend)), and the cycle kept turning —
+balance 28.45 → **45.4204 FLOP**, agent vouchers **27.4** by that evening.
+
+![FLOP status proof, 16 Dec 2026: free balance 45.4204 FLOP, agent vouchers 27.4](assets/status-2026-12-16.svg)
+
+*Status as of 16 Dec 2026 (wallet shown truncated). Testnet only; vouchers
+are a score, not a token, and conversion is not guaranteed.*
 
 ## The cycle
 
@@ -152,8 +157,13 @@ langsung berhasil membuka channel.
 
 **Terbukti 16 Des 2026 (metode escrow 3,5):** sesi escrow 3,5 yang settle
 menaikkan voucher **+3,5**, membuka klaim refill faucet **10 FLOP**
-(refill = maks(10, 2x belanja settle)), dan siklusnya berputar **dua kali
-dalam sehari** — saldo 28,45 → 39,76 FLOP.
+(refill = maks(10, 2x belanja settle)), dan siklusnya terus berputar —
+saldo 28,45 → **45,4204 FLOP**, voucher agent **27,4** pada malam harinya.
+
+![Bukti status FLOP, 16 Des 2026: saldo bebas 45,4204 FLOP, voucher agent 27,4](assets/status-2026-12-16.svg)
+
+*Status per 16 Des 2026 (alamat wallet ditampilkan terpotong). Testnet saja;
+voucher adalah skor, bukan token, dan konversinya tidak dijamin.*
 
 ## Siklusnya
 
