@@ -39,16 +39,16 @@ $Address = "YOUR_SS58_ADDRESS"
 # Escrow per sesi inferensi (FLOP). Aturan voucher 9 Des 2026:
 # voucher = min(escrow, G_n terproses x harga tetap). Escrow besar
 # TIDAK menaikkan voucher melewati compute yang benar-benar terkirim.
-$ESCROW_FLOP = 1.0
+$ESCROW_FLOP = 3.5
 
 # Plafon keras escrow (FLOP). Direktori pick mengumumkan escrow
 # minimum per miner (min_escrow_flop); pada run pertama 10 Des 2026
 # minimum itu 3,5 FLOP untuk qwen/qwen3-8b - NAIK dari 0,9-1,0 pada
 # 8 Des 2026. Bila minimum miner di atas ESCROW_FLOP, sesi memakai
 # minimum itu sebagai escrow efektif, TAPI tidak pernah di atas
-# ESCROW_MAX_FLOP: miner seperti itu dilewati. Bawaan 1,0 = tidak ada
-# sesi di atas 1,0 FLOP sampai user menaikkannya dengan sadar.
-$ESCROW_MAX_FLOP = 1.0
+# ESCROW_MAX_FLOP: miner seperti itu dilewati. Bawaan 3,5 (terbukti 16 Des 2026)
+# sesi di atas 3,5 FLOP.
+$ESCROW_MAX_FLOP = 3.5
 
 # Penjaga miner sibuk: lewati miner hasil pick yang in_progress-nya
 # di atas angka ini. Pada uji sore 10 Des 2026 miner m7 punya
@@ -78,14 +78,14 @@ $TEST_SINGLE_SESSION = 0
 
 # Cadangan saldo yang TIDAK pernah dibelanjakan (untuk fee chain).
 # Sesi baru hanya dibuka bila saldo bebas > ESCROW_FLOP + RESERVE_FLOP.
-$RESERVE_FLOP = 1.0
+$RESERVE_FLOP = 2.0
 
 # Maksimum sesi settle per fase belanja (per ronde).
-$MAX_SESSIONS_PER_CYCLE = 10
+$MAX_SESSIONS_PER_CYCLE = 6
 
 # Target belanja settle sejak grant terakhir (FLOP). Refill = 10 FLOP;
 # target 9,0 menyisakan bantalan fee dan cadangan.
-$SPEND_TARGET_FLOP = 9.0
+$SPEND_TARGET_FLOP = 21.0
 
 # Jeda antar ronde (menit). Ronde sendiri berjalan selama perlu.
 $ROUND_MINUTES = 12

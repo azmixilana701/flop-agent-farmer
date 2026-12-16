@@ -1,10 +1,12 @@
-﻿# Loop klaim faucet FLOP testnet - gaya ringkas: satu baris per percobaan.
+# Loop klaim faucet FLOP testnet - gaya ringkas: satu baris per percobaan.
 # Contoh output:
 #   [19:36:54] attempt 91 "status": 503 "reason": "faucet_busy"
 #   [19:37:40] attempt 92 "status": 200
 #   *** GRANT LANDED ***
 # Jeda mengikuti retry_after_seconds dari balasan faucet (503: min 30 dtk; 429: lebih lama).
-# Berhenti sendiri saat: grant masuk (200) atau 403 agent_spend_missing (harus belanja inferensi dulu).
+# Setelah grant masuk (200) atau 403 agent_spend_missing: TIDAK berhenti - masuk mode tunggu syarat belanja,
+# coba klaim berkala tiap 5 menit; agent_spend_missing = syarat belum terpenuhi (lanjut tunggu),
+# faucet_busy/sukses = syarat sudah terpenuhi, kembali ke loop klaim normal persis seperti semula.
 # ip_cooldown TIDAK menghentikan loop: ditunggu sesuai retry_after (atau 10 menit), lalu dicoba lagi - supaya tugas sore tetap tembus walau jam cooldown bergeser.
 # Keystore: polkadotjs-flop.json di folder Downloads ini. Password ditanya sekali;
 # bisa disimpan terenkripsi Windows (DPAPI, hanya bisa dibuka akun Windows kamu) di flop-pw.txt.
@@ -12,7 +14,8 @@
 $Address  = "YOUR_SS58_ADDRESS"
 $Keystore = Join-Path $HOME "Downloads\polkadotjs-flop.json"
 $PwFile   = Join-Path $PSScriptRoot "flop-pw.txt"
-$MaxAttempts = 1000
+$MaxAttempts = 100000
+$ProbeWaitSeconds = 300  # jeda mode tunggu syarat belanja (5 menit)
 
 if (-not (Test-Path $Keystore)) { Write-Host "Keystore tidak ditemukan: $Keystore"; exit 1 }
 
@@ -28,6 +31,7 @@ if (Test-Path $PwFile) {
 }
 
 $pendingNonce = $null
+$probeMode = $false  # true = menunggu syarat belanja refill berikutnya terpenuhi
 for ($i = 1; $i -le $MaxAttempts; $i++) {
   $ts = Get-Date -Format "HH:mm:ss"
   $nonceArg = if ($pendingNonce) { " --nonce $pendingNonce" } else { "" }
@@ -40,16 +44,27 @@ for ($i = 1; $i -le $MaxAttempts; $i++) {
   if ($json -and $json.status -eq 200) {
     Write-Host "[$ts] attempt $i `"status`": 200"
     Write-Host "*** GRANT LANDED ***"
-    break
+    Write-Host "Menunggu syarat belanja refill berikutnya (belanja settle >= 0,5 sejak grant ini) - cek berkala tiap $($ProbeWaitSeconds/60) menit, loop tidak berhenti."
+    $probeMode = $true
+    $pendingNonce = $null
+    Start-Sleep -Seconds $ProbeWaitSeconds
+    continue
   }
 
   $status = if ($json) { $json.status } else { "?" }
   $reason = if ($json -and $json.reason) { $json.reason } elseif ($json -and $json.error) { $json.error } else { "unknown" }
   Write-Host "[$ts] attempt $i `"status`": $status `"reason`": `"$reason`""
+  if ($probeMode -and $reason -ne "agent_spend_missing") {
+    Write-Host "Syarat belanja terpenuhi - kembali ke loop klaim normal."
+    $probeMode = $false
+  }
 
   if ($reason -eq "agent_spend_missing") {
-    Write-Host "*** BERHENTI: refill butuh belanja inferensi yang sudah settle >= 0,5 FLOP sejak grant terakhir (403 agent_spend_missing). Loop tidak bisa membereskan ini - belanja dulu, baru klaim lagi. ***"
-    break
+    Write-Host "Syarat belanja belum terpenuhi (403 agent_spend_missing) - menunggu $($ProbeWaitSeconds/60) menit lalu cek lagi (loop tidak berhenti; bot belanja yang membereskan syaratnya)."
+    $probeMode = $true
+    $pendingNonce = $null
+    Start-Sleep -Seconds $ProbeWaitSeconds
+    continue
   }
   if ($reason -eq "ip_cooldown") {
     $cdWait = 600
