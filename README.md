@@ -9,15 +9,38 @@ old persistent claim loop got through repeatedly; and CLI spend sessions
 failed outright when the network fee multiplier sat at 84–100x, while calling
 the SDK directly opened channels successfully.
 
-**Proven 16 Dec 2026 (escrow 3.5 method):** a settled escrow-3.5 session
-raised vouchers by **+3.5**, opened a **10 FLOP** faucet refill claim
-(refill = max(10, 2x settled spend)), and the cycle kept turning —
-balance 28.45 → **45.4204 FLOP**, agent vouchers **27.4** by that evening.
+## ⚠️ Status update — 17 Dec 2026 (read this first)
+
+The testnet runtime upgraded (1014057, announced as upgrade 1.14.57) and
+**the voucher math changed under us**:
+
+- **Channel-open fee collapsed to ~0.05 FLOP** (was ~0.85–1.18). The same
+  transaction now costs >95% less.
+- **Vouchers per settled session collapsed to `G_n × 2e-8`** — practically
+  zero, regardless of escrow size. Our agent vouchers have been **flat at
+  34.4** since the upgrade, even though sessions still settle and miners
+  still get paid. Whether this is intentional or a regression is an open
+  question to the team: [flop-labs/network#3888](https://github.com/flop-labs/network/issues/3888)
+  (unanswered as of 17 Dec 2026).
+- **The faucet is open again** after a `low_balance` stretch; held-back
+  refill claims landed at once. Our balance: 24.95 → **59.95 FLOP**,
+  vouchers still **34.4**.
+
+**The old escrow-3.5 method below is no longer recommended** until the
+voucher rule is officially clarified. It was proven on 16 Dec 2026 (settled
+3.5 session → vouchers +3.5 → 10 FLOP refill, balance 28.45 → 45.42 that
+day), but under the current rate a big escrow buys no extra vouchers — it
+just locks more balance per session. The spend bot in this repo is now the
+**17 Dec variant**: small escrow, long prompt, 1024 tokens, small spend
+target — it keeps the refill cycle cheap while the voucher rule is unclear.
+It is **not** a voucher machine at the current rate (1024 tokens ≈ 0.0004
+vouchers); nobody's is, until the team answers.
 
 ![FLOP status proof, 16 Dec 2026: free balance 45.4204 FLOP, agent vouchers 27.4](assets/status-2026-12-16.svg)
 
-*Status as of 16 Dec 2026 (wallet shown truncated). Testnet only; vouchers
-are a score, not a token, and conversion is not guaranteed.*
+*Historical proof from 16 Dec 2026, before the runtime upgrade (wallet shown
+truncated). Testnet only; vouchers are a score, not a token, and conversion
+is not guaranteed.*
 
 ## The cycle
 
@@ -28,27 +51,29 @@ settled spend (spend/)  ->  refill requirement met  ->  claim refill (claim/)
 ```
 
 - Faucet refill = **2x settled inference spend** since the last grant, with a
-  **minimum refill of 10 FLOP**. So one settled 3.5 session opens a 10 claim,
-  not 7.
-- If settled spend since the last grant is **< 0.5 FLOP**, the faucet rejects
+  **minimum refill of 10 FLOP**. One settled session whose miner payment is
+  ≥ 0.425 FLOP already opens the 10 minimum claim.
+- If settled spend since the last grant is too small, the faucet rejects
   claims with `403 agent_spend_missing`. The claim loop no longer stops on
   this — it enters wait-mode (below) until the spend bot settles a session.
-- Agent vouchers come from settled spend, not from claiming.
-- Why escrow 3.5 and not 1.0: the chain fee per session is roughly fixed
-  (~0.85–1.18 FLOP observed). At escrow 1.0 that is ~85% overhead (net
-  ≈ +0.15/session after refill); at escrow 3.5 it is ~24% overhead
-  (net ≈ +2.65/session, and the 10 minimum refill makes a single-session
-  cycle worth even more). Same fee, bigger escrow, compounding does the rest.
+- Agent vouchers come from settled spend, not from claiming — but see the
+  status update above: at the current `G_n × 2e-8` rate they barely move.
+- Why small escrow now: the old reason for escrow 3.5 was fee overhead
+  (~0.85–1.18 FLOP fixed fee per session). That fee is now ~0.05, and
+  vouchers no longer scale with escrow, so the efficient session is the
+  smallest escrow the miner accepts (pick directory minimum was 0.8 FLOP
+  on 17 Dec), with compute (long prompt + 1024 output tokens) doing whatever
+  voucher work is currently possible.
 
 ## Method 1 — Claim: `claim/flop-faucet-loop.ps1`
 
-Persistent claim loop, one line per attempt:
+Persistent claim loop, one line per attempt (unchanged):
 
 - Claims continuously, honoring the faucet's `retry_after_seconds`
   (503 `faucet_busy`: min 30s; 429: longer). The faucet is deliberately paced
   to hold bots back — persistence is what gets through. Hundreds of
   `faucet_busy` / `unknown` attempts between grants are normal, not an error.
-- **Wait-mode (new):** after a grant lands (200) or on
+- **Wait-mode:** after a grant lands (200) or on
   `403 agent_spend_missing`, the loop does **not** stop. It probes every
   5 minutes: `agent_spend_missing` = requirement not met yet, keep waiting;
   `faucet_busy`/success = requirement met, back to the normal claim loop.
@@ -64,29 +89,33 @@ Run:
 powershell -ExecutionPolicy Bypass -File .\claim\flop-faucet-loop.ps1
 ```
 
-## Method 2 — Spend: `spend/flop-bot.ps1`
+## Method 2 — Spend: `spend/flop-bot.ps1` (17 Dec 2026 variant)
 
 Spend-only bot (no claim phase), rounds every ~12 minutes:
 
 - Paid inference sessions to independent miners, picked fresh from the pick
   directory before each session; cooperative settlement is verified before
   the next session.
-- Sessions run through **`@flop-labs/sdk` directly**
+- Sessions run through **`@flop-labs/sdk` 0.17.2 directly**
   (`spend/session-sdk.mjs`, `runDirectSession` with `maxFeeMultiplierRaw`
   120x), **not** the CLI: the SDK/CLI default fee guard rejects above 50x,
-  while the testnet fee multiplier can sit at 84–100x, so every CLI
-  `session run` fails immediately (see flop-labs/network issue #3749).
-  The 120x guard is still an explicit ceiling.
-- **Config (proven 16 Dec 2026): escrow 3.5 FLOP (hard cap 3.5), spend
-  target 21 FLOP per cycle, max 6 settled sessions per cycle, reserve
-  2.0 FLOP**, 256 tokens, busy miners (`in_progress` > 40) skipped, miner
-  cooldown doubles on failure, timed-out channels reclaimed after expiry
-  (`spend/reclaim-once.mjs`).
+  while the testnet fee multiplier has sat at 84–100x (see
+  flop-labs/network issue #3749). The 120x guard is still an explicit
+  ceiling. Connection pattern follows the official SDK 0.17.2 example
+  (`FlopClient.createWithKeypair` + testnet network profile).
+- **Config (17 Dec 2026): escrow 0.8 FLOP (hard cap 1.0), spend target
+  1.6 FLOP per cycle, max 2 settled sessions per cycle, reserve 2.0 FLOP,
+  1024 tokens, long structured prompt**, 15-minute session timeout (miner
+  responses now take ~4 minutes), busy miners (`in_progress` > 40) skipped,
+  miner cooldown doubles on failure, timed-out channels reclaimed after
+  expiry (`spend/reclaim-once.mjs`). The small target means the bot stops
+  spending and waits for the grant instead of draining balance while the
+  faucet is stuck.
+- **First start is one supervised test session:** the bot ships with
+  `TEST_SINGLE_SESSION = 1` — it runs exactly one session, then stops
+  cleanly. Check the log (clean settle? vouchers moved? refill claim
+  opened?) before setting it to `0` for full operation.
 - Balance/vouchers read via `spend/check-state.mjs` (planck ÷ 1e18).
-- Note: a pre-session fee gate ("abort if channel-open fee > 1 FLOP") cannot
-  be checked from PowerShell — the fee is only known when the channel-open
-  transaction is built inside `session-sdk.mjs`, and the SDK exposes no
-  pre-session fee quote. Observed fees were ~0.85–1.18 FLOP.
 
 Install once, then run:
 
@@ -99,8 +128,9 @@ powershell -ExecutionPolicy Bypass -File .\flop-bot.ps1
 Stop cleanly: create a `stop.txt` file in the `spend/` folder.
 
 First-round verification: a `SESI SETTLE` line appears (clean settle, not
-timeout), vouchers rise **+3.5** per session, balance drops ~4.35 per session
-(escrow 3.5 + ~0.85 fee).
+timeout), balance drops ~0.85 per session (escrow 0.8 + ~0.05 fee), and the
+claim loop's next refill opens. Do **not** expect vouchers to jump at the
+current rate — that is the open question in issue #3888, not a bot fault.
 
 ## Running both together
 
@@ -111,8 +141,7 @@ requirement, the claim bot harvests it. They share the same keystore
 The only collision risk is the **nonce**: if both submit a transaction in the
 same second, one fails with `nonce_reused` and retries next round/attempt.
 No funds are lost; it is rare because successful claims are rare and spend
-sessions are spaced out. Do **not** parallelize sessions on one keystore —
-bigger escrow is the speed lever, not parallelism.
+sessions are spaced out. Do **not** parallelize sessions on one keystore.
 
 ## Configuration (placeholders)
 
@@ -128,16 +157,18 @@ This public copy uses placeholders — replace before running:
 ## Honest notes
 
 - Testnet only, one wallet, independent miners only, no transfers anywhere.
-- Vouchers are never guaranteed: voucher = min(escrow, G_n processed × fixed
-  price), so a big escrow does not automatically mean big vouchers. (Observed
-  16 Dec 2026: vouchers rose exactly +3.5 per settled 3.5 session.)
+- Vouchers are never guaranteed. The announced formula was
+  `min(escrow, G_n processed × fixed price)`; since runtime 1014057 the
+  observed issuance is `G_n × 2e-8` per session (agent side), which makes
+  escrow size irrelevant and vouchers near-zero until the team clarifies
+  (issue #3888). The escrow-3.5 numbers in this repo's history were real
+  on 16 Dec 2026 and are **not** a promise they still work.
 - Sessions can time out on a slow/dead miner; a timed-out channel's escrow
   can be reclaimed after expiry, but the failed session's chain fee is burned.
-  At escrow 3.5 a timeout locks 3.5 (not 1.0) until reclaim — keep enough
-  balance headroom.
-- Refill rules, pacing, and caps are set by the faucet and can change; check
-  official FLOP channels. Nothing here guarantees eligibility or any future
-  airdrop.
+  At escrow 0.8 a timeout locks 0.8 until reclaim.
+- Refill rules, pacing, fees, and caps are set by the network/faucet and can
+  change without notice — check official FLOP channels. Nothing here
+  guarantees eligibility or any future airdrop.
 - Old files at the repo root (`flop-bot.ps1`, `register-flop-bot.ps1`, etc.)
   are the previous combined-bot version, kept as history; the current method
   is `claim/` + `spend/` above.
@@ -155,15 +186,38 @@ sedangkan loop klaim persisten lama tembus berulang; dan sesi belanja lewat
 CLI gagal total saat fee multiplier jaringan 84–100x, sedangkan jalur SDK
 langsung berhasil membuka channel.
 
-**Terbukti 16 Des 2026 (metode escrow 3,5):** sesi escrow 3,5 yang settle
-menaikkan voucher **+3,5**, membuka klaim refill faucet **10 FLOP**
-(refill = maks(10, 2x belanja settle)), dan siklusnya terus berputar —
-saldo 28,45 → **45,4204 FLOP**, voucher agent **27,4** pada malam harinya.
+## ⚠️ Update status — 17 Des 2026 (baca ini dulu)
+
+Runtime testnet naik versi (1014057, diumumkan sebagai upgrade 1.14.57) dan
+**hitungan voucher berubah di tengah jalan**:
+
+- **Fee buka channel runtuh ke ±0,05 FLOP** (sebelumnya ±0,85–1,18).
+  Transaksi yang sama sekarang >95% lebih murah.
+- **Voucher per sesi settle runtuh jadi `G_n × 2e-8`** — praktis nol, berapa
+  pun escrow-nya. Voucher agent kami **flat di 34,4** sejak upgrade, padahal
+  sesi tetap settle dan miner tetap dibayar. Ini disengaja atau bug masih
+  jadi pertanyaan terbuka ke tim:
+  [flop-labs/network#3888](https://github.com/flop-labs/network/issues/3888)
+  (belum dijawab per 17 Des 2026).
+- **Faucet open lagi** setelah sempat `low_balance`; klaim refill yang
+  tertahan cair sekaligus. Saldo kami: 24,95 → **59,95 FLOP**, voucher tetap
+  **34,4**.
+
+**Metode escrow 3,5 lama di bawah tidak lagi direkomendasikan** sampai aturan
+voucher jelas resmi. Metode itu terbukti 16 Des 2026 (sesi 3,5 settle →
+voucher +3,5 → refill 10 FLOP, saldo 28,45 → 45,42 hari itu), tapi di rate
+sekarang escrow besar tidak membeli voucher tambahan — cuma mengunci saldo
+lebih banyak per sesi. Bot belanja di repo ini sekarang **varian 17 Des**:
+escrow kecil, prompt panjang, token 1024, target belanja kecil — menjaga
+siklus refill tetap murah selama aturan voucher belum jelas. Ini **bukan**
+mesin voucher di rate sekarang (1024 token ≈ 0,0004 voucher); tidak ada yang
+bisa, sampai tim menjawab.
 
 ![Bukti status FLOP, 16 Des 2026: saldo bebas 45,4204 FLOP, voucher agent 27,4](assets/status-2026-12-16.svg)
 
-*Status per 16 Des 2026 (alamat wallet ditampilkan terpotong). Testnet saja;
-voucher adalah skor, bukan token, dan konversinya tidak dijamin.*
+*Bukti historis 16 Des 2026, sebelum upgrade runtime (alamat wallet
+ditampilkan terpotong). Testnet saja; voucher adalah skor, bukan token, dan
+konversinya tidak dijamin.*
 
 ## Siklusnya
 
@@ -174,28 +228,31 @@ belanja settle (spend/)  ->  syarat refill terpenuhi  ->  klaim refill (claim/)
 ```
 
 - Refill faucet = **2x belanja inferensi yang sudah settle** sejak grant
-  terakhir, dengan **refill minimum 10 FLOP**. Jadi satu sesi 3,5 yang
-  settle membuka klaim 10, bukan 7.
-- Bila belanja settle sejak grant terakhir **< 0,5 FLOP**, faucet menolak
+  terakhir, dengan **refill minimum 10 FLOP**. Satu sesi settle dengan
+  pembayaran miner ≥ 0,425 FLOP sudah membuka klaim minimum 10 itu.
+- Bila belanja settle sejak grant terakhir terlalu kecil, faucet menolak
   klaim dengan `403 agent_spend_missing`. Loop klaim sekarang tidak berhenti
   karena ini — dia masuk mode tunggu (di bawah) sampai bot belanja
   menyelesaikan satu sesi settle.
-- Voucher Agent berasal dari belanja settle, bukan dari klaim.
-- Kenapa escrow 3,5 bukan 1,0: fee chain per sesi kurang lebih tetap
-  (±0,85–1,18 FLOP teramati). Di escrow 1,0 itu overhead ±85%
-  (net ±+0,15/sesi setelah refill); di escrow 3,5 overhead-nya ±24%
-  (net ±+2,65/sesi, dan refill minimum 10 membuat siklus satu sesi nilainya
-  lebih besar lagi). Fee sama, escrow lebih besar, sisanya compounding.
+- Voucher Agent berasal dari belanja settle, bukan dari klaim — tapi lihat
+  update status di atas: di rate `G_n × 2e-8` sekarang voucher nyaris tidak
+  bergerak.
+- Kenapa escrow kecil sekarang: alasan lama escrow 3,5 adalah overhead fee
+  (fee tetap ±0,85–1,18 FLOP per sesi). Fee itu sekarang ±0,05, dan voucher
+  tidak lagi naik mengikuti escrow, jadi sesi paling efisien adalah escrow
+  terkecil yang diterima miner (minimum direktori pick 0,8 FLOP pada 17 Des),
+  dengan komputasi (prompt panjang + token output 1024) mengerjakan apa pun
+  yang saat ini bisa dikerjakan untuk voucher.
 
 ## Cara 1 — Klaim: `claim/flop-faucet-loop.ps1`
 
-Loop klaim persisten, satu baris per percobaan:
+Loop klaim persisten, satu baris per percobaan (tidak berubah):
 
 - Klaim terus-menerus mengikuti `retry_after_seconds` dari faucet
   (503 `faucet_busy`: min 30 detik; 429: lebih lama). Faucet memang sengaja
   dipacing untuk menahan bot — persistensi inilah yang menembusnya. Ratusan
   percobaan `faucet_busy` / `unknown` di antara grant itu normal, bukan error.
-- **Mode tunggu (baru):** setelah grant masuk (200) atau kena
+- **Mode tunggu:** setelah grant masuk (200) atau kena
   `403 agent_spend_missing`, loop **tidak** berhenti. Dia mengecek berkala
   tiap 5 menit: `agent_spend_missing` = syarat belum terpenuhi, lanjut
   tunggu; `faucet_busy`/sukses = syarat sudah terpenuhi, kembali ke loop
@@ -212,29 +269,32 @@ Jalankan:
 powershell -ExecutionPolicy Bypass -File .\claim\flop-faucet-loop.ps1
 ```
 
-## Cara 2 — Belanja: `spend/flop-bot.ps1`
+## Cara 2 — Belanja: `spend/flop-bot.ps1` (varian 17 Des 2026)
 
 Bot belanja-saja (tanpa fase klaim), ronde tiap ±12 menit:
 
 - Sesi inferensi berbayar ke miner independen, dipilih segar dari direktori
   *pick* sebelum tiap sesi; settle kooperatif diverifikasi sebelum sesi
   berikutnya.
-- Sesi dijalankan lewat **`@flop-labs/sdk` langsung**
+- Sesi dijalankan lewat **`@flop-labs/sdk` 0.17.2 langsung**
   (`spend/session-sdk.mjs`, `runDirectSession` dengan `maxFeeMultiplierRaw`
   120x), **bukan** CLI: guard fee bawaan SDK/CLI menolak di atas 50x, padahal
-  fee multiplier testnet bisa bertahan di 84–100x sehingga setiap
-  `session run` CLI langsung gagal (lihat issue flop-labs/network #3749).
-  Guard 120x tetap plafon eksplisit.
-- **Konfigurasi (terbukti 16 Des 2026): escrow 3,5 FLOP (plafon keras 3,5),
-  target belanja 21 FLOP per siklus, maks 6 sesi settle per siklus, reserve
-  2,0 FLOP**, 256 token, miner sibuk (`in_progress` > 40) dilewati, cooldown
-  miner berlipat saat gagal, channel timeout di-reclaim setelah expired
-  (`spend/reclaim-once.mjs`).
+  fee multiplier testnet pernah bertahan di 84–100x (lihat issue
+  flop-labs/network #3749). Guard 120x tetap plafon eksplisit. Pola koneksi
+  mengikuti contoh resmi SDK 0.17.2 (`FlopClient.createWithKeypair` + profil
+  jaringan testnet).
+- **Konfigurasi (17 Des 2026): escrow 0,8 FLOP (plafon keras 1,0), target
+  belanja 1,6 FLOP per siklus, maks 2 sesi settle per siklus, reserve
+  2,0 FLOP, token 1024, prompt panjang terstruktur**, timeout sesi 15 menit
+  (respons miner kini ±4 menit), miner sibuk (`in_progress` > 40) dilewati,
+  cooldown miner berlipat saat gagal, channel timeout di-reclaim setelah
+  expired (`spend/reclaim-once.mjs`). Target kecil artinya bot berhenti
+  belanja dan menunggu grant, bukan menggerus saldo selama faucet macet.
+- **Start pertama satu sesi uji terawasi:** bot dikirim dengan
+  `TEST_SINGLE_SESSION = 1` — menjalankan tepat satu sesi, lalu berhenti
+  rapi sendiri. Cek log-nya (settle bersih? voucher bergerak? klaim refill
+  terbuka?) sebelum mengubahnya ke `0` untuk jalan penuh.
 - Saldo/voucher dibaca via `spend/check-state.mjs` (planck ÷ 1e18).
-- Catatan: fee gate pra-sesi ("batalkan bila channel-open fee > 1 FLOP")
-  tidak bisa dicek dari PowerShell — fee baru diketahui saat transaksi
-  channel-open dibuat di dalam `session-sdk.mjs`, dan SDK tidak mengekspos
-  kutipan fee pra-sesi. Fee teramati ±0,85–1,18 FLOP.
 
 Pasang sekali, lalu jalankan:
 
@@ -247,8 +307,9 @@ powershell -ExecutionPolicy Bypass -File .\flop-bot.ps1
 Berhenti rapi: buat file `stop.txt` di folder `spend/`.
 
 Verifikasi ronde pertama: baris `SESI SETTLE` muncul (settle bersih, bukan
-timeout), voucher naik **+3,5** per sesi, saldo turun ±4,35 per sesi
-(escrow 3,5 + fee ±0,85).
+timeout), saldo turun ±0,85 per sesi (escrow 0,8 + fee ±0,05), dan refill
+berikutnya di loop klaim terbuka. **Jangan** berharap voucher melonjak di
+rate sekarang — itu pertanyaan terbuka di issue #3888, bukan kesalahan bot.
 
 ## Jalan barengan
 
@@ -260,7 +321,7 @@ Satu-satunya risiko tabrakan adalah **nonce**: bila keduanya submit transaksi
 di detik yang sama, satu gagal `nonce_reused` dan diulang ronde/percobaan
 berikutnya. Tidak ada dana hilang; kejadiannya kecil karena klaim yang
 berhasil jarang dan sesi belanja berjeda. **Jangan** memparalelkan sesi di
-satu keystore — tuas kecepatannya escrow lebih besar, bukan paralel.
+satu keystore.
 
 ## Konfigurasi (placeholder)
 
@@ -277,16 +338,18 @@ Salinan publik ini memakai placeholder — ganti sebelum menjalankan:
 
 - Testnet saja, satu wallet, miner independen saja, tidak ada transfer ke
   mana pun.
-- Voucher tidak pernah dijamin: voucher = min(escrow, G_n diproses × harga
-  tetap), jadi escrow besar tidak otomatis berarti voucher besar. (Teramati
-  16 Des 2026: voucher naik persis +3,5 per sesi 3,5 yang settle.)
+- Voucher tidak pernah dijamin. Rumus yang diumumkan adalah
+  `min(escrow, G_n diproses × harga tetap)`; sejak runtime 1014057 issuance
+  yang teramati adalah `G_n × 2e-8` per sesi (sisi agent), yang membuat
+  ukuran escrow tidak relevan dan voucher nyaris nol sampai tim
+  mengklarifikasi (issue #3888). Angka escrow 3,5 di riwayat repo ini nyata
+  pada 16 Des 2026 dan **bukan** janji masih bekerja.
 - Sesi bisa timeout di miner yang lambat/mati; escrow channel timeout bisa
   di-reclaim setelah expired, tapi fee chain sesi gagal tetap terbakar.
-  Di escrow 3,5, timeout mengunci 3,5 (bukan 1,0) sampai reclaim — sisakan
-  ruang saldo yang cukup.
-- Aturan refill, pacing, dan cap ditentukan faucet dan bisa berubah; cek
-  kanal resmi FLOP. Tidak ada di sini yang menjamin eligibilitas atau
-  airdrop apa pun di masa depan.
+  Di escrow 0,8, timeout mengunci 0,8 sampai reclaim.
+- Aturan refill, pacing, fee, dan cap ditentukan jaringan/faucet dan bisa
+  berubah tanpa pemberitahuan; cek kanal resmi FLOP. Tidak ada di sini yang
+  menjamin eligibilitas atau airdrop apa pun di masa depan.
 - File lama di root repo (`flop-bot.ps1`, `register-flop-bot.ps1`, dll.)
   adalah versi bot gabungan sebelumnya, dipertahankan sebagai riwayat; cara
   yang dipakai sekarang adalah `claim/` + `spend/` di atas.

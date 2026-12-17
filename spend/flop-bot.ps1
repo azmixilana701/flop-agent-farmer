@@ -36,19 +36,26 @@ param([switch]$NoPrompt)
 # ==================== KONFIGURASI (ubah di sini) ====================
 $Address = "YOUR_SS58_ADDRESS"
 
-# Escrow per sesi inferensi (FLOP). Aturan voucher 9 Des 2026:
-# voucher = min(escrow, G_n terproses x harga tetap). Escrow besar
-# TIDAK menaikkan voucher melewati compute yang benar-benar terkirim.
-$ESCROW_FLOP = 3.5
+# VARIAN BARU 17 Des 2026 - start pertama WAJIB satu sesi uji
+# terawasi (TEST_SINGLE_SESSION=1 di bawah): aturan voucher pasca
+# runtime 1014057 belum dijawab tim (issue flop-labs/network
+# #3888/#3898), jadi verifikasi settle + voucher dari log dulu
+# sebelum jalan penuh.
+# Runtime 1014057 membuat voucher per settle = G_n x 2e-8 (praktis
+# nol), jadi escrow besar tidak lagi menaikkan voucher. Escrow kini
+# sekecil minimum miner: pick 17 Des 09:06 WIB min_escrow 0,8 FLOP.
+# Satu sesi 0,8 settle = minerPaid 0,68, di atas syarat refill
+# 0,425, jadi satu sesi saja membuka klaim refill minimum 10.
+$ESCROW_FLOP = 0.8
 
 # Plafon keras escrow (FLOP). Direktori pick mengumumkan escrow
 # minimum per miner (min_escrow_flop); pada run pertama 10 Des 2026
 # minimum itu 3,5 FLOP untuk qwen/qwen3-8b - NAIK dari 0,9-1,0 pada
 # 8 Des 2026. Bila minimum miner di atas ESCROW_FLOP, sesi memakai
 # minimum itu sebagai escrow efektif, TAPI tidak pernah di atas
-# ESCROW_MAX_FLOP: miner seperti itu dilewati. Bawaan 3,5 (terbukti 16 Des 2026)
-# sesi di atas 3,5 FLOP.
-$ESCROW_MAX_FLOP = 3.5
+# ESCROW_MAX_FLOP: miner seperti itu dilewati. Plafon 1,0 = tidak ada
+# sesi di atas 1,0 FLOP sampai user menaikkannya dengan sadar.
+$ESCROW_MAX_FLOP = 1.0
 
 # Penjaga miner sibuk: lewati miner hasil pick yang in_progress-nya
 # di atas angka ini. Pada uji sore 10 Des 2026 miner m7 punya
@@ -71,42 +78,50 @@ $FALLBACK_MINER_MIN_ESCROW = 3.5
 
 # Mode uji terawasi SATU sesi: 1 = fase belanja menjalankan TEPAT satu
 # sesi (hasil apa pun), lalu bot berhenti sendiri dengan rapi setelah
-# ronde itu. Dipakai untuk uji escrow 3,5 yang diawasi: set
-# ESCROW_MAX_FLOP = 3.5 dan TEST_SINGLE_SESSION = 1, jalankan manual
-# sambil diawasi, bot berhenti sendiri setelah satu sesi. Bawaan 0.
-$TEST_SINGLE_SESSION = 0
+# ronde itu. Varian baru ini SENGAJA dikirim dengan 1: start pertama
+# hanya satu sesi uji (SDK 0.17.2 + token 1024 belum terbukti di PC
+# ini), bot berhenti sendiri, lognya dicek dulu sebelum jalan penuh.
+# Ubah ke 0 hanya setelah sesi uji settle bersih di log.
+$TEST_SINGLE_SESSION = 1
 
 # Cadangan saldo yang TIDAK pernah dibelanjakan (untuk fee chain).
 # Sesi baru hanya dibuka bila saldo bebas > ESCROW_FLOP + RESERVE_FLOP.
 $RESERVE_FLOP = 2.0
 
 # Maksimum sesi settle per fase belanja (per ronde).
-$MAX_SESSIONS_PER_CYCLE = 6
+$MAX_SESSIONS_PER_CYCLE = 2
 
-# Target belanja settle sejak grant terakhir (FLOP). Refill = 10 FLOP;
-# target 9,0 menyisakan bantalan fee dan cadangan.
-$SPEND_TARGET_FLOP = 21.0
+# Target belanja settle sejak grant terakhir (FLOP). Refill =
+# max(10, 2x belanja settle) dengan syarat minerPaid >= 0,425, jadi
+# belanja di atas ~1,6 tidak menambah refill minimum dan hanya
+# menggerus saldo selama faucet low_balance. Target 1,6 = dua sesi
+# escrow 0,8, lalu bot menunggu (tidak belanja) sampai grant masuk;
+# grant terdeteksi dari lonjakan saldo dan counter direset otomatis.
+$SPEND_TARGET_FLOP = 1.6
 
 # Jeda antar ronde (menit). Ronde sendiri berjalan selama perlu.
 $ROUND_MINUTES = 12
 
-# Timeout keras satu sesi CLI (menit). Lewat ini proses dimatikan.
-$SESSION_TIMEOUT_MIN = 8
+# Timeout keras satu sesi (menit). Lewat ini proses dimatikan.
+# Dinaikkan 8 -> 15: respons miner kini ~4 menit (pengumuman
+# Kriptolia 0.1.19) dan token 1024 butuh waktu generate lebih lama;
+# batas durasi chain tetap 1200 detik (20 menit) di bawah.
+$SESSION_TIMEOUT_MIN = 15
 
 # Model inferensi dan endpoint direktori pick (metode terbukti kita).
 $MODEL = "qwen/qwen3-8b"
 $PICK_URL_BASE = "https://live.138-201-203-184.sslip.io/pick"
 
-# --- Dua tuas ukuran voucher (aturan 9 Des 2026) ---
-# voucher per sesi = min(escrow, G_n terproses x harga tetap FLOP).
-# Supaya sisi compute tidak menjadi pembatas kecil, prompt bawaan
-# menuntut keluaran PANJANG dan terstruktur, dan MAX_TOKENS besar.
-# PROMPT_TEXT dan MAX_TOKENS inilah tuas penyetel ukuran voucher;
-# tinjau lagi begitu FLOP menerbitkan harga tetap per G_n dan blok
-# cutoff resmi. JANGAN pakai tanda kutip ganda (") atau persen (%) di
-# dalam PROMPT_TEXT - keduanya merusak baris perintah cmd.
-$MAX_TOKENS = 256
-$PROMPT_TEXT = "Write a detailed explainer about how decentralized GPU compute networks work. Structure it in exactly 12 numbered sections. Each section must have a heading line followed by at least 6 full sentences of explanation and one concrete example. After the 12 sections, add a plain text summary table comparing 5 key concepts, then a final checklist of 10 takeaways. Be thorough and do not shorten any section."
+# --- Dua tuas ukuran voucher (aturan runtime 1014057) ---
+# voucher per sesi kini = G_n terproses x 2e-8, jadi yang menaikkan
+# voucher adalah compute nyata: prompt panjang + token output besar,
+# BUKAN escrow. MAX_TOKENS 256 -> 1024 (sejalan rekomendasi
+# Kriptolia 0.1.19 --max-tokens 1024). Catatan jujur: di rate 2e-8,
+# 1024 token model 8B tetap hanya ~0,0004 voucher - varian ini
+# menjaga siklus refill tetap murah, bukan mengejar voucher.
+# JANGAN pakai tanda kutip ganda atau persen di dalam PROMPT_TEXT.
+$MAX_TOKENS = 1024
+$PROMPT_TEXT = "Write a very detailed explainer about how decentralized GPU compute networks work, covering job scheduling, proof of inference, escrow channels, settlement, miner calibration, reputation, pricing per unit of compute, fraud proofs, latency tradeoffs, and governance. Structure it in exactly 16 numbered sections. Each section must have a heading line followed by at least 8 full sentences of explanation, one concrete worked example with numbers, and one common misconception corrected. After the 16 sections, add a plain text summary table comparing 8 key concepts across at least 4 columns, then a worked end to end example of one inference session from request to settlement, then a final checklist of 15 takeaways. Be thorough, use precise terminology, and do not shorten, merge, or skip any section even if the answer becomes long."
 
 # Batas durasi sesi di sisi chain (detik), diteruskan ke CLI.
 $MAX_DURATION_SEC = 1200
@@ -332,6 +347,22 @@ function Invoke-CheckState {
 }
 
 function Update-BalanceFromCheck($Chk) {
+  # Deteksi grant refill masuk: saldo bebas melonjak >= 5 FLOP dari
+  # cek sebelumnya (refill minimum 10, dikurangi escrow+fee sesi
+  # terakhir) sementara counter belanja siklus ini > 0. Tanpa reset
+  # ini bot belanja tidak pernah tahu klaim bot terpisah sudah cair
+  # dan akan berhenti belanja selamanya di target, atau sebaliknya
+  # belanja terus menggerus saldo selama faucet low_balance.
+  $prevBalance = $script:State.balanceLast
+  if ($null -ne $prevBalance -and [double]$script:State.settledSpendSinceGrant -gt 0) {
+    $jump = [double]$Chk.freeFlop - [double]$prevBalance
+    if ($jump -ge 5.0) {
+      Write-Log ("grant terdeteksi: saldo naik " + (Fmt-Flop $jump) + " FLOP sejak cek terakhir - counter belanja siklus direset dari " + (Fmt-Flop $script:State.settledSpendSinceGrant) + " ke 0")
+      $script:State.settledSpendSinceGrant = 0.0
+      $script:State.lastGrantUtc = To-IsoUtc ([DateTime]::UtcNow)
+      $script:State.totals.grants = [int]$script:State.totals.grants + 1
+    }
+  }
   $script:State.balanceLast = [double]$Chk.freeFlop
   $script:State.blockLast = [int]$Chk.block
   if ($null -ne $Chk.vouchers) { $script:State.vouchersLast = [double]$Chk.vouchers }
@@ -894,6 +925,15 @@ try {
   }
 
   $script:State = Load-State
+  # Migrasi sekali jalan ke varian 17 Des: counter belanja siklus
+  # lama (era escrow 3,5, target 21) ditutup, mulai dari 0 dengan
+  # target baru 1,6. Penanda di state membuat reset ini hanya
+  # terjadi pada start pertama varian baru, bukan tiap restart.
+  if ($null -eq $script:State.PSObject.Properties["varianBaru17Des"]) {
+    $script:State | Add-Member -NotePropertyName "varianBaru17Des" -NotePropertyValue $true
+    Write-Log ("migrasi varian baru 17 Des: counter belanja direset dari " + (Fmt-Flop $script:State.settledSpendSinceGrant) + " ke 0 (sekali saja)")
+    $script:State.settledSpendSinceGrant = 0.0
+  }
   Save-State
   Write-Log ("bot mulai | alamat " + $Address + " | escrow " + (Fmt-Flop $ESCROW_FLOP) + " (maks " + (Fmt-Flop $ESCROW_MAX_FLOP) + ") | target belanja " + (Fmt-Flop $SPEND_TARGET_FLOP) + " | ronde tiap " + $ROUND_MINUTES + " menit | berhenti: buat file stop.txt")
 

@@ -1,5 +1,11 @@
 // session-sdk.mjs - SATU sesi inferensi FLOP testnet via @flop-labs/sdk
-// langsung (bukan CLI), dengan maxFeeMultiplierRaw 120x.
+// 0.17.2 langsung (bukan CLI), dengan maxFeeMultiplierRaw 120x.
+// Varian 17 Des 2026: pola koneksi mengikuti contoh resmi SDK 0.17.2
+// (FlopClient.createWithKeypair + getFlopNetworkProfile testnet,
+// ask.flop.finance/docs/send-to-specific-miner). via tetap "force"
+// karena miner kita dari direktori pick, bukan signed offer mailbox.
+// Start pertama wajib satu sesi terawasi
+// (TEST_SINGLE_SESSION=1 di flop-bot.ps1).
 //
 // Kenapa: fee multiplier jaringan testnet lagi 84-100x, sedangkan guard
 // bawaan SDK/CLI menolak di atas 50x, jadi `flop session run` selalu
@@ -15,9 +21,8 @@
 import { readFileSync } from "node:fs";
 import { Keyring } from "@polkadot/keyring";
 import { cryptoWaitReady } from "@polkadot/util-crypto";
-import { connectFlopApi, runDirectSession } from "@flop-labs/sdk";
+import { FlopClient, getFlopNetworkProfile, runDirectSession } from "@flop-labs/sdk";
 
-const RPC = "wss://testnet.flop.network";
 const MAX_FEE_MULTIPLIER_RAW = 120n * 10n ** 18n; // 120x (1e18 = 1x)
 
 function arg(name, required = true) {
@@ -41,7 +46,7 @@ async function main() {
   const endpoint = arg("endpoint");
   const model = arg("model");
   const escrowFlop = Number(arg("escrow"));
-  const maxTokens = Number(arg("max-tokens", false) || 256);
+  const maxTokens = Number(arg("max-tokens", false) || 1024);
   const maxDuration = Number(arg("max-duration", false) || 1200);
   const keystorePath = arg("keystore");
   const passwordEnv = arg("password-env", false) || "FLOP_PW";
@@ -57,10 +62,11 @@ async function main() {
   const pair = keyring.addFromJson(keystoreJson);
   pair.decodePkcs8(password);
 
-  const api = await connectFlopApi(RPC, undefined, { timeoutMs: 60000 });
+  const { rpc, expectedGenesisHash } = getFlopNetworkProfile("testnet");
+  const client = await FlopClient.createWithKeypair(rpc, pair, { expectedGenesisHash });
   try {
     const result = await runDirectSession({
-      api,
+      api: client.api,
       signer: pair,
       miner,
       model,
@@ -82,7 +88,7 @@ async function main() {
       aggregate_gn: s.aggregateGn !== undefined ? s.aggregateGn.toString() : null,
     }) + "\n");
   } finally {
-    await api.disconnect().catch(() => {});
+    await client.disconnect().catch(() => {});
   }
 }
 
