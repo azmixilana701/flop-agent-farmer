@@ -82,7 +82,7 @@ $FALLBACK_MINER_MIN_ESCROW = 3.5
 # hanya satu sesi uji (SDK 0.17.2 + token 1024 belum terbukti di PC
 # ini), bot berhenti sendiri, lognya dicek dulu sebelum jalan penuh.
 # Ubah ke 0 hanya setelah sesi uji settle bersih di log.
-$TEST_SINGLE_SESSION = 1
+$TEST_SINGLE_SESSION = 0
 
 # Cadangan saldo yang TIDAK pernah dibelanjakan (untuk fee chain).
 # Sesi baru hanya dibuka bila saldo bebas > ESCROW_FLOP + RESERVE_FLOP.
